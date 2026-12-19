@@ -1,58 +1,6 @@
-const DB_NAME = 'dodora_store_v1';
-const STORE_NAME = 'kv';
-
-function openDb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-export async function idbGet<T>(key: string): Promise<T | null> {
-  const db = await openDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(key);
-      req.onsuccess = () => resolve((req.result as T) ?? null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-export async function idbSet<T>(key: string, value: T): Promise<boolean> {
-  const db = await openDb();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(value, key);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
 /**
  * Reads an uploaded image File and downscales it proportionally on a <canvas>
- * to crisp WebP (falling back to JPEG) so client-side storage stays fast and compact.
+ * to crisp WebP (falling back to JPEG) before saving to the MySQL database.
  */
 export function compressImageFile(file: File, maxDim = 1100, quality = 0.84): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -101,4 +49,3 @@ export function compressImageFile(file: File, maxDim = 1100, quality = 0.84): Pr
     reader.readAsDataURL(file);
   });
 }
-

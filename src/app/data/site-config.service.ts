@@ -1,5 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { idbGet, idbSet } from './image-upload';
+import { apiRequest } from './api-client';
 import { ToastService } from './toast.service';
 
 export interface LandingPhotos {
@@ -111,14 +111,11 @@ export const LANDING_PHOTO_SLOTS: readonly LandingPhotoSlot[] = [
   },
 ];
 
-const LS_KEY = 'dodora:landing-photos:v1';
-const IDB_KEY = 'landing-photos';
-
 @Injectable({ providedIn: 'root' })
 export class SiteConfigService {
   private readonly toast = inject(ToastService);
 
-  readonly photos = signal<LandingPhotos>(this.loadSync());
+  readonly photos = signal<LandingPhotos>({ ...DEFAULT_LANDING_PHOTOS });
   readonly slots = LANDING_PHOTO_SLOTS;
 
   readonly customizedCount = computed(() => {
@@ -126,8 +123,11 @@ export class SiteConfigService {
     return (Object.keys(DEFAULT_LANDING_PHOTOS) as LandingPhotoKey[]).filter((k) => cur[k] !== DEFAULT_LANDING_PHOTOS[k]).length;
   });
 
-  constructor() {
-    this.hydrateFromIdb();
+  async load(): Promise<void> {
+    const res = await apiRequest<{ ok: boolean; photos?: Partial<LandingPhotos> }>('site-config');
+    if (res.ok && res.data?.photos) {
+      this.photos.set({ ...DEFAULT_LANDING_PHOTOS, ...res.data.photos });
+    }
   }
 
   isCustomized(key: LandingPhotoKey): boolean {
@@ -137,53 +137,48 @@ export class SiteConfigService {
   async updatePhoto(key: LandingPhotoKey, src: string) {
     const clean = src.trim();
     if (!clean) return;
-    const next: LandingPhotos = { ...this.photos(), [key]: clean };
-    this.photos.set(next);
-    await this.persist(next);
+    const res = await apiRequest<{ ok: boolean; photos?: Partial<LandingPhotos>; message?: string }>('site-config', {
+      method: 'PUT',
+      body: { key, src: clean },
+    });
+    if (!res.ok) {
+      this.toast.error(res.message ?? 'Gagal menyimpan foto ke database.');
+      return;
+    }
+    if (res.data?.photos) {
+      this.photos.set({ ...DEFAULT_LANDING_PHOTOS, ...res.data.photos });
+    }
     const slot = LANDING_PHOTO_SLOTS.find((s) => s.key === key);
     this.toast.success(`Foto "${slot?.label ?? key}" berhasil diperbarui.`);
   }
 
   async resetPhoto(key: LandingPhotoKey) {
-    const next: LandingPhotos = { ...this.photos(), [key]: DEFAULT_LANDING_PHOTOS[key] };
-    this.photos.set(next);
-    await this.persist(next);
+    const res = await apiRequest<{ ok: boolean; photos?: Partial<LandingPhotos>; message?: string }>('site-config/reset', {
+      method: 'POST',
+      body: { key },
+    });
+    if (!res.ok) {
+      this.toast.error(res.message ?? 'Gagal mereset foto.');
+      return;
+    }
+    if (res.data?.photos) {
+      this.photos.set({ ...DEFAULT_LANDING_PHOTOS, ...res.data.photos });
+    }
     this.toast.success('Foto dikembalikan ke bawaan DODORA.');
   }
 
   async resetAll() {
-    const next = { ...DEFAULT_LANDING_PHOTOS };
-    this.photos.set(next);
-    await this.persist(next);
+    const res = await apiRequest<{ ok: boolean; photos?: Partial<LandingPhotos>; message?: string }>('site-config/reset', {
+      method: 'POST',
+      body: {},
+    });
+    if (!res.ok) {
+      this.toast.error(res.message ?? 'Gagal mereset seluruh foto.');
+      return;
+    }
+    if (res.data?.photos) {
+      this.photos.set({ ...DEFAULT_LANDING_PHOTOS, ...res.data.photos });
+    }
     this.toast.success('Seluruh foto beranda dikembalikan ke bawaan.');
   }
-
-  private loadSync(): LandingPhotos {
-    try {
-      const raw = JSON.parse(localStorage.getItem(LS_KEY) ?? 'null');
-      if (raw && typeof raw === 'object') {
-        return { ...DEFAULT_LANDING_PHOTOS, ...raw };
-      }
-    } catch {
-      /* ignore */
-    }
-    return { ...DEFAULT_LANDING_PHOTOS };
-  }
-
-  private async hydrateFromIdb() {
-    const saved = await idbGet<Partial<LandingPhotos>>(IDB_KEY);
-    if (saved && typeof saved === 'object') {
-      this.photos.set({ ...DEFAULT_LANDING_PHOTOS, ...saved });
-    }
-  }
-
-  private async persist(next: LandingPhotos) {
-    await idbSet(IDB_KEY, next);
-    try {
-      localStorage.setItem(LS_KEY, JSON.stringify(next));
-    } catch {
-      // IndexedDB holds the full payload if localStorage reaches quota
-    }
-  }
 }
-

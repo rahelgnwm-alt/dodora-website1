@@ -65,11 +65,11 @@ export class AdminOrders {
     this.draftNote.update((m) => ({ ...m, [id]: note }));
   }
 
-  protected saveUpdate(o: Order) {
+  protected async saveUpdate(o: Order) {
     const status = this.draftStatus()[o.id] ?? o.status;
     const resi = this.draftResi()[o.id] ?? o.trackingNumber;
     const note = this.draftNote()[o.id] ?? '';
-    this.orderSvc.updateOrderStatus(o.id, status, resi, note);
+    await this.orderSvc.updateOrderStatus(o.id, status, resi, note);
     this.setNote(o.id, '');
   }
 

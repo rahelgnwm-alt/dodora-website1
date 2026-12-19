@@ -37,9 +37,9 @@ export class Login {
     this.error.set('');
   }
 
-  protected submitLogin() {
+  protected async submitLogin() {
     this.error.set('');
-    const res = this.auth.login(this.email, this.password);
+    const res = await this.auth.login(this.email, this.password);
     if (!res.ok) {
       this.error.set(res.message ?? 'Gagal masuk.');
       return;
@@ -60,12 +60,12 @@ export class Login {
       this.email = 'bunda@dodora.id';
       this.password = 'bunda123';
     }
-    this.submitLogin();
+    void this.submitLogin();
   }
 
-  protected submitRegister() {
+  protected async submitRegister() {
     this.error.set('');
-    const res = this.auth.register({
+    const res = await this.auth.register({
       name: this.regName,
       email: this.regEmail,
       phone: this.regPhone,

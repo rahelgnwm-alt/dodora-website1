@@ -99,8 +99,8 @@ export class Customer {
     return live?.images[0] || item.image;
   }
 
-  protected confirmReceived(ord: Order) {
-    this.orderSvc.confirmReceivedByCustomer(ord.id);
+  protected async confirmReceived(ord: Order) {
+    await this.orderSvc.confirmReceivedByCustomer(ord.id);
   }
 
   protected reorder(ord: Order) {
@@ -119,8 +119,8 @@ export class Customer {
     }
   }
 
-  protected saveProfile() {
-    this.auth.updateProfile({
+  protected async saveProfile() {
+    await this.auth.updateProfile({
       name: this.profName,
       phone: this.profPhone,
       address: this.profAddress,

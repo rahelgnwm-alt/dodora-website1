@@ -1,16 +1,16 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
-import type { CartLine, Product, Variant } from './product.model';
+import { apiRequest } from './api-client';
 import { STORE_URL } from './catalog.service';
+import type { CartLine, Product, Variant } from './product.model';
 import { ToastService } from './toast.service';
 
-const KEY = 'dodora:cart:v1';
 export const MAX_QTY = 20;
 
 @Injectable({ providedIn: 'root' })
 export class CartService {
   private readonly toast = inject(ToastService);
 
-  readonly lines = signal<CartLine[]>(this.load());
+  readonly lines = signal<CartLine[]>([]);
   readonly drawerOpen = signal(false);
   /** Last added variant — drives the brief "added" confirmation state on buttons. */
   readonly lastAdded = signal<string | null>(null);
@@ -18,23 +18,19 @@ export class CartService {
   readonly count = computed(() => this.lines().reduce((n, l) => n + l.qty, 0));
   readonly subtotal = computed(() => this.lines().reduce((n, l) => n + l.qty * l.price, 0));
 
-  /**
-   * Real checkout lives on the DODORA Shopify store. A cart permalink is a plain link, so checkout
-   * never depends on any animation or client-side script finishing.
-   */
   readonly checkoutUrl = computed(() => {
     const items = this.lines().map((l) => `${l.variantId}:${l.qty}`).join(',');
     return items ? `${STORE_URL}/cart/${items}` : `${STORE_URL}/cart`;
   });
 
-  constructor() {
-    // Keep multiple tabs consistent
-    addEventListener('storage', (e) => {
-      if (e.key === KEY) this.lines.set(this.load());
-    });
+  async load(): Promise<void> {
+    const res = await apiRequest<{ ok: boolean; items?: CartLine[] }>('cart');
+    if (res.ok && Array.isArray(res.data?.items)) {
+      this.lines.set(res.data.items);
+    }
   }
 
-  /** Optimistic add: UI updates instantly; if persistence or validation fails it is rolled back and reported. */
+  /** Optimistic add: UI updates instantly and syncs to MySQL; rolls back on error. */
   add(product: Product, variant: Variant, qty = 1): boolean {
     if (!variant.available) {
       this.toast.error(`${product.name} (${variant.title}) sedang tidak tersedia.`);
@@ -47,72 +43,83 @@ export class CartService {
       this.toast.error(`Maksimal ${MAX_QTY} pcs per produk dalam satu pesanan.`);
       return false;
     }
+
+    const line: CartLine = {
+      variantId: variant.id,
+      productId: product.id,
+      handle: product.handle,
+      name: product.name,
+      variantTitle: variant.title,
+      price: variant.price,
+      qty,
+      image: product.images[0],
+    };
+
     const next = existing
       ? prev.map((l) => (l.variantId === variant.id ? { ...l, qty: nextQty } : l))
-      : [
-          ...prev,
-          {
-            variantId: variant.id,
-            productId: product.id,
-            handle: product.handle,
-            name: product.name,
-            variantTitle: variant.title,
-            price: variant.price,
-            qty,
-            image: product.images[0],
-          },
-        ];
+      : [...prev, line];
+
     this.lines.set(next);
-    if (!this.persist(next)) {
-      this.lines.set(prev);
-      this.toast.error('Keranjang gagal diperbarui. Silakan coba lagi.');
-      return false;
-    }
     this.lastAdded.set(variant.id);
     setTimeout(() => this.lastAdded() === variant.id && this.lastAdded.set(null), 1600);
     this.toast.success(`${product.name} ditambahkan ke keranjang`);
+
+    void apiRequest<{ ok: boolean; items?: CartLine[]; message?: string }>('cart/add', {
+      method: 'POST',
+      body: line,
+    }).then((res) => {
+      if (!res.ok) {
+        this.lines.set(prev);
+        this.toast.error(res.message ?? 'Keranjang gagal diperbarui di database.');
+      } else if (Array.isArray(res.data?.items)) {
+        this.lines.set(res.data.items);
+      }
+    });
+
     return true;
   }
 
-  setQty(variantId: string, qty: number) {
+  async setQty(variantId: string, qty: number) {
     if (qty <= 0) return this.remove(variantId);
-    if (qty > MAX_QTY) return this.toast.error(`Maksimal ${MAX_QTY} pcs per produk.`);
-    this.commit(this.lines().map((l) => (l.variantId === variantId ? { ...l, qty } : l)));
-  }
-
-  remove(variantId: string) {
-    this.commit(this.lines().filter((l) => l.variantId !== variantId));
-  }
-
-  clear() {
-    this.commit([]);
-  }
-
-  private commit(next: CartLine[]) {
+    if (qty > MAX_QTY) {
+      this.toast.error(`Maksimal ${MAX_QTY} pcs per produk.`);
+      return;
+    }
     const prev = this.lines();
-    this.lines.set(next);
-    if (!this.persist(next)) {
+    this.lines.set(prev.map((l) => (l.variantId === variantId ? { ...l, qty } : l)));
+    const res = await apiRequest<{ ok: boolean; items?: CartLine[]; message?: string }>('cart/qty', {
+      method: 'PUT',
+      body: { variantId, qty },
+    });
+    if (!res.ok) {
       this.lines.set(prev);
-      this.toast.error('Keranjang gagal diperbarui. Silakan coba lagi.');
+      this.toast.error(res.message ?? 'Keranjang gagal diperbarui.');
+    } else if (Array.isArray(res.data?.items)) {
+      this.lines.set(res.data.items);
     }
   }
 
-  private persist(lines: CartLine[]): boolean {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(lines));
-      return true;
-    } catch {
-      return false;
+  async remove(variantId: string) {
+    const prev = this.lines();
+    this.lines.set(prev.filter((l) => l.variantId !== variantId));
+    const res = await apiRequest<{ ok: boolean; items?: CartLine[]; message?: string }>(
+      `cart/item?variantId=${encodeURIComponent(variantId)}`,
+      { method: 'DELETE' },
+    );
+    if (!res.ok) {
+      this.lines.set(prev);
+      this.toast.error(res.message ?? 'Gagal menghapus item dari keranjang.');
+    } else if (Array.isArray(res.data?.items)) {
+      this.lines.set(res.data.items);
     }
   }
 
-  private load(): CartLine[] {
-    try {
-      const raw = JSON.parse(localStorage.getItem(KEY) ?? '[]');
-      return Array.isArray(raw) ? raw.filter((l) => l?.variantId && l.qty > 0) : [];
-    } catch {
-      return [];
+  async clear() {
+    const prev = this.lines();
+    this.lines.set([]);
+    const res = await apiRequest<{ ok: boolean }>('cart', { method: 'DELETE' });
+    if (!res.ok) {
+      this.lines.set(prev);
     }
   }
 }
-

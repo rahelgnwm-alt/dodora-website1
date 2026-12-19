@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, ElementRef, afterNextRender, inject, signal, viewChild } from '@angular/core';
 import { MotionService } from '../../motion/motion.service';
 
-const SEEN_KEY = 'dodora:intro-seen';
+let introSeenInMemory = false;
 
 /**
  * Cinematic preloader.
@@ -33,12 +33,8 @@ export class Preloader {
   private async run() {
     if (this.motion.env.reduced) return this.motion.markPreloaderDone();
     document.documentElement.style.overflow = 'hidden';
-    const returning = sessionStorage.getItem(SEEN_KEY) === '1';
-    try {
-      sessionStorage.setItem(SEEN_KEY, '1');
-    } catch {
-      /* private mode — harmless */
-    }
+    const returning = introSeenInMemory;
+    introSeenInMemory = true;
     const kit = await this.motion.whenKit();
     const layer = this.layer()?.nativeElement;
     if (!kit || !layer) return this.finish();

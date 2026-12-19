@@ -1,13 +1,9 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { idbGet, idbSet } from './image-upload';
+import { apiRequest } from './api-client';
 import type { Category, Product, RoutineStep, Variant } from './product.model';
-import { PRODUCTS } from './products.data';
 import { ToastService } from './toast.service';
 
 export const STORE_URL = 'https://dodoraofficial.com';
-
-const LS_KEY = 'dodora:catalog:v1';
-const IDB_KEY = 'catalog-products';
 
 export interface ProductDraft {
   id?: string;
@@ -23,26 +19,22 @@ export interface ProductDraft {
   images: string[];
 }
 
-function slugify(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'produk-dodora';
-}
-
 @Injectable({ providedIn: 'root' })
 export class CatalogService {
   private readonly toast = inject(ToastService);
 
-  readonly products = signal<Product[]>(this.loadSync());
+  readonly products = signal<Product[]>([]);
 
   /** Reactive getter: any `computed()` reading `catalog.all` tracks `products()` automatically. */
   get all(): readonly Product[] {
     return this.products();
   }
 
-  constructor() {
-    this.hydrateFromIdb();
+  async load(): Promise<void> {
+    const res = await apiRequest<{ ok: boolean; products?: Product[] }>('products');
+    if (res.ok && Array.isArray(res.data?.products)) {
+      this.products.set(res.data.products);
+    }
   }
 
   byHandle(handle: string): Product | undefined {
@@ -76,100 +68,50 @@ export class CatalogService {
       .slice(0, 6);
   }
 
-  async saveProduct(draft: ProductDraft): Promise<Product> {
-    const cur = this.products();
-    const existing = draft.id ? cur.find((p) => p.id === draft.id) : undefined;
-    const baseHandle = existing?.handle ?? this.uniqueHandle(slugify('dodora-' + draft.name));
-    const id = existing?.id ?? 'prd-' + Date.now().toString(36);
-
-    const variants: Variant[] =
-      draft.variants.length > 0
-        ? draft.variants.map((v, idx) => ({
-            id: v.id || `${id}-v${idx + 1}`,
-            title: v.title.trim() || 'Satuan',
-            price: Math.max(0, Math.round(Number(v.price) || 0)),
-            compare: v.compare && Number(v.compare) > Number(v.price) ? Math.round(Number(v.compare)) : null,
-            available: v.available !== false,
-          }))
-        : [
-            {
-              id: `${id}-v1`,
-              title: 'Satuan',
-              price: 99000,
-              compare: null,
-              available: true,
-            },
-          ];
-
-    const images = draft.images.map((s) => s.trim()).filter(Boolean);
-    const saved: Product = {
-      id,
-      handle: baseHandle,
-      name: draft.name.trim(),
-      tagline: draft.tagline.trim() || 'Perawatan lembut untuk Si Kecil',
-      fullTitle: draft.fullTitle?.trim() || `DODORA ${draft.name.trim()}`,
-      category: draft.category,
-      step: draft.step,
-      description: draft.description.map((d) => d.trim()).filter(Boolean),
-      netto: draft.netto.map((n) => n.trim()).filter(Boolean),
-      bpom: draft.bpom.map((b) => b.trim()).filter(Boolean),
-      variants,
-      images: images.length ? images : ['img/scene-bath.webp'],
-    };
-
-    const next = existing ? cur.map((p) => (p.id === existing.id ? saved : p)) : [saved, ...cur];
-    this.products.set(next);
-    await this.persist(next);
-    this.toast.success(existing ? `Produk "${saved.name}" berhasil diperbarui.` : `Produk "${saved.name}" berhasil ditambahkan.`);
+  async saveProduct(draft: ProductDraft): Promise<Product | null> {
+    const isEdit = Boolean(draft.id);
+    const res = await apiRequest<{ ok: boolean; product?: Product; products?: Product[]; message?: string }>('products', {
+      method: 'POST',
+      body: draft,
+    });
+    if (!res.ok || !res.data?.product) {
+      this.toast.error(res.message ?? 'Gagal menyimpan produk ke database.');
+      return null;
+    }
+    if (Array.isArray(res.data.products)) {
+      this.products.set(res.data.products);
+    }
+    const saved = res.data.product;
+    this.toast.success(isEdit ? `Produk "${saved.name}" berhasil diperbarui.` : `Produk "${saved.name}" berhasil ditambahkan.`);
     return saved;
   }
 
   async deleteProduct(id: string) {
     const target = this.products().find((p) => p.id === id);
-    const next = this.products().filter((p) => p.id !== id);
-    this.products.set(next);
-    await this.persist(next);
+    const res = await apiRequest<{ ok: boolean; products?: Product[]; message?: string }>(`products?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      this.toast.error(res.message ?? 'Gagal menghapus produk dari database.');
+      return;
+    }
+    if (Array.isArray(res.data?.products)) {
+      this.products.set(res.data.products);
+    }
     if (target) this.toast.success(`Produk "${target.name}" dihapus.`);
   }
 
   async resetCatalog() {
-    const next = PRODUCTS.map((p) => structuredClone(p));
-    this.products.set(next);
-    await this.persist(next);
+    const res = await apiRequest<{ ok: boolean; products?: Product[]; message?: string }>('products/reset', {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      this.toast.error(res.message ?? 'Gagal mereset katalog.');
+      return;
+    }
+    if (Array.isArray(res.data?.products)) {
+      this.products.set(res.data.products);
+    }
     this.toast.success('Katalog produk dikembalikan ke bawaan DODORA.');
-  }
-
-  private uniqueHandle(base: string): string {
-    const taken = new Set(this.products().map((p) => p.handle));
-    if (!taken.has(base)) return base;
-    let n = 2;
-    while (taken.has(`${base}-${n}`)) n++;
-    return `${base}-${n}`;
-  }
-
-  private loadSync(): Product[] {
-    try {
-      const raw = JSON.parse(localStorage.getItem(LS_KEY) ?? 'null');
-      if (Array.isArray(raw) && raw.length > 0) return raw;
-    } catch {
-      /* fallback */
-    }
-    return PRODUCTS.map((p) => ({ ...p, variants: p.variants.map((v) => ({ ...v })), images: [...p.images] }));
-  }
-
-  private async hydrateFromIdb() {
-    const saved = await idbGet<Product[]>(IDB_KEY);
-    if (Array.isArray(saved) && saved.length > 0) {
-      this.products.set(saved);
-    }
-  }
-
-  private async persist(list: Product[]) {
-    await idbSet(IDB_KEY, list);
-    try {
-      localStorage.setItem(LS_KEY, JSON.stringify(list));
-    } catch {
-      // IndexedDB preserves full catalog including large data-URI product images
-    }
   }
 }

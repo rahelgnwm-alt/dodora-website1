@@ -61,7 +61,7 @@ export class Checkout {
     });
   }
 
-  protected placeOrder() {
+  protected async placeOrder() {
     if (!this.cart.lines().length) {
       this.toast.error('Keranjang masih kosong.');
       return;
@@ -71,7 +71,7 @@ export class Checkout {
       return;
     }
     const c = this.selectedCourier();
-    const order = this.orders.placeOrder({
+    const order = await this.orders.placeOrder({
       customerEmail: this.email,
       customerName: this.name,
       phone: this.phone,
@@ -82,7 +82,8 @@ export class Checkout {
       paymentMethod: this.selectedPayment(),
       items: this.cart.lines(),
     });
-    this.cart.clear();
+    if (!order) return;
+    await this.cart.clear();
     if (this.auth.isLoggedIn()) {
       this.router.navigate(['/akun'], { queryParams: { order: order.id } });
     } else {
